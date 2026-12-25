@@ -11,9 +11,12 @@ const {
   resolveVersion,
 } = require("../lib/version");
 
-test("reads one Calcit version from deps.cirru", () => {
+test("reads one Calcit version or SemVer requirement from deps.cirru", () => {
   assert.equal(parseCalcitVersion("{} (:calcit-version |0.14.3)"), "0.14.3");
   assert.equal(parseCalcitVersion("{} (:calcit-version 0.14.3-beta.1)"), "0.14.3-beta.1");
+  assert.equal(parseCalcitVersion("{} (:calcit-version |>=0.79.0)"), ">=0.79.0");
+  assert.equal(parseCalcitVersion("{} (:calcit-version |^0.79.0)"), "^0.79.0");
+  assert.equal(parseCalcitVersion('{} (:calcit-version "|>=0.79.0, <0.80.0")'), ">=0.79.0, <0.80.0");
   assert.equal(parseCalcitVersion("{} (:dependencies {})"), null);
 });
 
@@ -22,8 +25,8 @@ test("rejects duplicate and malformed declared versions", () => {
     () => parseCalcitVersion("{} (:calcit-version |0.14.3) (:calcit-version |0.14.4)"),
     /E_SETUP_VERSION_INVALID/,
   );
-  for (const version of ["main", "01.2.3", "1.2.3-01", "1.2.3-alpha..1"]) {
-    assert.throws(() => parseCalcitVersion(`{} (:calcit-version |${version})`), /E_SETUP_VERSION_INVALID/);
+  for (const version of ["main", "01.2.3", "1.2.3-01", "1.2.3-alpha..1", ">=main", ">=0.79.0,"]) {
+    assert.throws(() => parseCalcitVersion(`{} (:calcit-version "|${version}")`), /E_SETUP_VERSION_INVALID/);
   }
 });
 
@@ -31,6 +34,18 @@ test("uses deps as the normal version source and rejects conflicts", () => {
   assert.deepEqual(
     resolveVersion({ depsContent: "{} (:calcit-version |0.14.3)", depsFile: "deps.cirru", inputVersion: "" }),
     { version: "0.14.3", source: "deps-file" },
+  );
+  assert.deepEqual(
+    resolveVersion({ depsContent: "{} (:calcit-version |>=0.79.0)", depsFile: "deps.cirru", inputVersion: "" }),
+    { version: ">=0.79.0", source: "deps-file" },
+  );
+  assert.deepEqual(
+    resolveVersion({ depsContent: "{} (:calcit-version |>=0.79.0)", depsFile: "deps.cirru", inputVersion: "0.79.2" }),
+    { version: "0.79.2", source: "input" },
+  );
+  assert.throws(
+    () => resolveVersion({ depsContent: "{} (:calcit-version |>=0.79.0)", depsFile: "deps.cirru", inputVersion: "0.78.0" }),
+    /E_SETUP_VERSION_CONFLICT/,
   );
   assert.deepEqual(
     resolveVersion({ depsContent: null, depsFile: "deps.cirru", inputVersion: "0.14.3" }),

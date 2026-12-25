@@ -3,7 +3,7 @@ name: setup-calcit
 description: Set up Calcit tools from the project declaration
 inputs:
   version:
-    description: "Fallback Calcit version for a task without deps.cirru; must match deps.cirru when both are provided"
+    description: "Fallback Calcit version or SemVer requirement for a task without deps.cirru; must be compatible with deps.cirru when both are provided"
     required: false
   deps-file:
     description: "Path to the project deps.cirru, relative to the GitHub workspace"
@@ -13,7 +13,7 @@ inputs:
     required: false
     default: "0.2.1"
   github-token:
-    description: "Optional read-only token for GitHub Release API fallback requests"
+    description: "Optional read-only token for GitHub Release API requests (SemVer resolution and download fallback)"
     required: false
   cr-wasm:
     description: "Compatibility input that additionally installs cr-wasm"

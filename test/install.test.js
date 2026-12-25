@@ -14,6 +14,7 @@ const {
   installStandaloneCaps,
   installTool,
   manifestUrl,
+  resolveCalcitReleaseVersion,
   standaloneCapsCacheName,
   verifyAssetChecksum,
 } = require("../lib/install");
@@ -466,4 +467,65 @@ test("copies calcit only when a compatibility link cannot be created", () => {
     ["copy", "/runner/tool-cache/calcit-calcit/0.14.3/x64/calcit", "/runner/tool-cache/calcit-calcit/0.14.3/x64/cr"],
     ["chmod", "/runner/tool-cache/calcit-calcit/0.14.3/x64/cr", 0o755],
   ]);
+});
+
+test("resolves the highest matching Calcit release from GitHub Releases API", async () => {
+  const calls = [];
+  const messages = [];
+  const releases = [
+    { tag_name: "0.80.0-rc.1", draft: false, prerelease: true },
+    { tag_name: "0.79.2", draft: false, prerelease: false },
+    { tag_name: "0.79.0", draft: false, prerelease: false },
+    { tag_name: "0.78.4", draft: false, prerelease: false },
+  ];
+  const resolved = await resolveCalcitReleaseVersion({
+    requirement: "^0.79.0",
+    apiToken: "gh-token",
+    info: (msg) => messages.push(msg),
+    toolCache: {
+      downloadTool: async (url, _dest, auth, headers) => {
+        calls.push({ url, auth, headers });
+        return "/runner/temp/releases.json";
+      },
+    },
+    fileSystem: {
+      readFileSync: () => JSON.stringify(releases),
+    },
+  });
+
+  assert.equal(resolved, "0.79.2");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://api.github.com/repos/calcit-lang/calcit/releases?per_page=100&page=1");
+  assert.equal(calls[0].auth, "Bearer gh-token");
+  assert.equal(calls[0].headers.accept, "application/vnd.github+json");
+  assert.match(messages[0], /0\.79\.2/);
+});
+
+test("fails with E_SETUP_VERSION_NO_MATCH when no Calcit release satisfies the requirement", async () => {
+  await assert.rejects(
+    resolveCalcitReleaseVersion({
+      requirement: ">=9.0.0",
+      toolCache: {
+        downloadTool: async () => "/runner/temp/releases.json",
+      },
+      fileSystem: {
+        readFileSync: () => JSON.stringify([{ tag_name: "0.79.0", draft: false, prerelease: false }]),
+      },
+    }),
+    /E_SETUP_VERSION_NO_MATCH: no released calcit version satisfies '>=9\.0\.0'/,
+  );
+});
+
+test("fails with E_SETUP_RELEASES_FETCH when GitHub Releases API cannot be read", async () => {
+  await assert.rejects(
+    resolveCalcitReleaseVersion({
+      requirement: ">=0.79.0",
+      toolCache: {
+        downloadTool: async () => {
+          throw new Error("HTTP 403 rate limit exceeded");
+        },
+      },
+    }),
+    /E_SETUP_RELEASES_FETCH:.*rate limit/,
+  );
 });
