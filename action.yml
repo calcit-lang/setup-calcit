@@ -15,6 +15,7 @@ inputs:
   github-token:
     description: "Optional read-only token for GitHub Release API requests (SemVer resolution and download fallback)"
     required: false
+    default: ${{ github.token }}
   cr-wasm:
     description: "Compatibility input that additionally installs cr-wasm"
     required: false
