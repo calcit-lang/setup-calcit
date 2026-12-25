@@ -8,6 +8,7 @@ const fs = __nccwpck_require__(7147);
 const { execFileSync } = __nccwpck_require__(2081);
 const core = __nccwpck_require__(2186);
 const tc = __nccwpck_require__(7784);
+const { isExactSemver } = __nccwpck_require__(4107);
 const { resolveCapsVersion, resolveDepsFile, resolveToolOutput, resolveTools, resolveVersion } = __nccwpck_require__(8217);
 const {
   assertSupportedPlatform,
@@ -16,6 +17,7 @@ const {
   ensureCrCompatibilityLink,
   installStandaloneCaps,
   installTool,
+  resolveCalcitReleaseVersion,
 } = __nccwpck_require__(9039);
 
 const crWasm = core.getInput("cr-wasm") === "true";
@@ -34,7 +36,7 @@ async function setup() {
   assertSupportedPlatform();
   const { file: depsFile, resolvedFile } = resolveDepsFile(workspace, core.getInput("deps-file"));
   const depsContent = fs.existsSync(resolvedFile) ? fs.readFileSync(resolvedFile, "utf8") : null;
-  const { version, source } = resolveVersion({
+  const { version: declaredVersion, source } = resolveVersion({
     depsContent,
     depsFile,
     inputVersion: core.getInput("version"),
@@ -43,10 +45,13 @@ async function setup() {
   const tools = resolveTools(toolsInput, crWasm);
   const outputTools = resolveToolOutput(toolsInput, crWasm);
   const capsVersion = resolveCapsVersion(core.getInput("caps-version"));
+  const downloads = { toolCache: tc, info: core.info, apiToken: core.getInput("github-token") };
+  const version = isExactSemver(declaredVersion)
+    ? declaredVersion
+    : await resolveCalcitReleaseVersion({ requirement: declaredVersion, ...downloads });
 
   core.info(`Setting up Calcit ${version} from ${source}${depsContent == null ? " (no deps file found)" : ""}`);
   const needsCalcitRelease = tools.some((bin) => bin !== "caps");
-  const downloads = { toolCache: tc, info: core.info, apiToken: core.getInput("github-token") };
   const [manifest, capsManifest] = await Promise.all([
     needsCalcitRelease ? downloadReleaseManifest({ version, ...downloads }) : null,
     tools.includes("caps") ? downloadCapsReleaseManifest({ version: capsVersion, ...downloads }) : null,
@@ -107,6 +112,7 @@ const fs = __nccwpck_require__(7147);
 const os = __nccwpck_require__(2037);
 const path = __nccwpck_require__(1017);
 const { createHash } = __nccwpck_require__(6113);
+const { compareSemver, parseSemver, selectHighestMatchingRelease } = __nccwpck_require__(4107);
 
 function assertSupportedPlatform(platform = os.platform(), arch = os.arch()) {
   if (platform !== "linux" || arch !== "x64") {
@@ -341,6 +347,69 @@ function ensureCrCompatibilityLink(installation, fileSystem = fs) {
   return compatibilityPath;
 }
 
+async function resolveCalcitReleaseVersion({
+  requirement,
+  toolCache,
+  apiToken,
+  info = () => {},
+  fileSystem = fs,
+  maxPages = 10,
+}) {
+  const releaseApi = "https://api.github.com/repos/calcit-lang/calcit/releases";
+  const auth = apiToken ? `Bearer ${apiToken}` : undefined;
+  const allReleases = [];
+  const perPage = 100;
+
+  for (let page = 1; page <= maxPages; page += 1) {
+    let pageReleases;
+    try {
+      const downloaded = await toolCache.downloadTool(
+        `${releaseApi}?per_page=${perPage}&page=${page}`,
+        undefined,
+        auth,
+        { accept: "application/vnd.github+json" },
+      );
+      pageReleases = JSON.parse(fileSystem.readFileSync(downloaded, "utf8"));
+      if (!Array.isArray(pageReleases)) {
+        throw new Error("expected an array of GitHub releases");
+      }
+    } catch (error) {
+      throw new Error(`E_SETUP_RELEASES_FETCH: could not list calcit releases to resolve '${requirement}': ${error.message}`, {
+        cause: error,
+      });
+    }
+    allReleases.push(...pageReleases);
+    if (pageReleases.length < perPage) {
+      break;
+    }
+    const currentBest = selectHighestMatchingRelease(allReleases, requirement);
+    if (currentBest) {
+      const bestParsed = parseSemver(currentBest);
+      let lowestOnPage = null;
+      for (const release of pageReleases) {
+        if (release && release.draft !== true && typeof release.tag_name === "string") {
+          const parsed = parseSemver(release.tag_name);
+          if (parsed && (!lowestOnPage || compareSemver(parsed, lowestOnPage) < 0)) {
+            lowestOnPage = parsed;
+          }
+        }
+      }
+      if (lowestOnPage && compareSemver(lowestOnPage, bestParsed) < 0) {
+        break;
+      }
+    }
+  }
+
+  const resolved = selectHighestMatchingRelease(allReleases, requirement);
+  if (!resolved) {
+    throw new Error(
+      `E_SETUP_VERSION_NO_MATCH: no released calcit version satisfies '${requirement}' (checked ${allReleases.length} releases)`,
+    );
+  }
+  info(`Resolved Calcit requirement '${requirement}' to release ${resolved}`);
+  return resolved;
+}
+
 module.exports = {
   assertSupportedPlatform,
   capsDownloadUrl,
@@ -353,8 +422,222 @@ module.exports = {
   installTool,
   installStandaloneCaps,
   manifestUrl,
+  resolveCalcitReleaseVersion,
   standaloneCapsCacheName,
   verifyAssetChecksum,
+};
+
+
+/***/ }),
+
+/***/ 4107:
+/***/ ((module) => {
+
+const SEMVER_IDENTIFIER = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
+const SEMVER_PATTERN = new RegExp(
+  `^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-(${SEMVER_IDENTIFIER}(?:\\.${SEMVER_IDENTIFIER})*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$`,
+);
+const COMPARATOR_PATTERN = /^(>=|>|<=|<|=|\^|~)\s*(.+)$/;
+const NUMERIC_IDENTIFIER = /^\d+$/;
+
+function parseSemver(input) {
+  if (typeof input !== "string") {
+    return null;
+  }
+  const match = SEMVER_PATTERN.exec(input);
+  if (!match) {
+    return null;
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    prerelease: match[4] ? match[4].split(".") : [],
+    build: match[5] || null,
+    raw: input,
+  };
+}
+
+function isExactSemver(input) {
+  return parseSemver(input) !== null;
+}
+
+function compareIdentifiers(a, b) {
+  const aNum = NUMERIC_IDENTIFIER.test(a);
+  const bNum = NUMERIC_IDENTIFIER.test(b);
+  if (aNum && bNum) {
+    return Math.sign(Number(a) - Number(b));
+  }
+  if (aNum) {
+    return -1;
+  }
+  if (bNum) {
+    return 1;
+  }
+  if (a < b) {
+    return -1;
+  }
+  if (a > b) {
+    return 1;
+  }
+  return 0;
+}
+
+function compareSemver(a, b) {
+  const left = typeof a === "string" ? parseSemver(a) : a;
+  const right = typeof b === "string" ? parseSemver(b) : b;
+  if (!left || !right) {
+    throw new Error("E_SETUP_VERSION_INVALID: cannot compare non-SemVer values");
+  }
+  if (left.major !== right.major) {
+    return Math.sign(left.major - right.major);
+  }
+  if (left.minor !== right.minor) {
+    return Math.sign(left.minor - right.minor);
+  }
+  if (left.patch !== right.patch) {
+    return Math.sign(left.patch - right.patch);
+  }
+  const leftHasPre = left.prerelease.length > 0;
+  const rightHasPre = right.prerelease.length > 0;
+  if (!leftHasPre && !rightHasPre) {
+    return 0;
+  }
+  if (!leftHasPre) {
+    return 1;
+  }
+  if (!rightHasPre) {
+    return -1;
+  }
+  const len = Math.min(left.prerelease.length, right.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const cmp = compareIdentifiers(left.prerelease[i], right.prerelease[i]);
+    if (cmp !== 0) {
+      return cmp;
+    }
+  }
+  return Math.sign(left.prerelease.length - right.prerelease.length);
+}
+
+function parseRequirement(raw) {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const parts = trimmed.split(",");
+  const comparators = [];
+  for (const part of parts) {
+    const segment = part.trim();
+    if (!segment) {
+      return null;
+    }
+    const match = COMPARATOR_PATTERN.exec(segment);
+    if (!match) {
+      return null;
+    }
+    const op = match[1];
+    const version = parseSemver(match[2].trim());
+    if (!version) {
+      return null;
+    }
+    comparators.push({ op, version });
+  }
+  return comparators.length > 0 ? comparators : null;
+}
+
+function isSemverRequirement(raw) {
+  return parseRequirement(raw) !== null;
+}
+
+function satisfiesComparator(candidate, comparator) {
+  const { op, version } = comparator;
+  const cmp = compareSemver(candidate, version);
+  switch (op) {
+    case "=":
+      return cmp === 0;
+    case ">=":
+      return cmp >= 0;
+    case ">":
+      return cmp > 0;
+    case "<=":
+      return cmp <= 0;
+    case "<":
+      return cmp < 0;
+    case "^":
+      if (cmp < 0) {
+        return false;
+      }
+      if (version.major > 0) {
+        return candidate.major < version.major + 1;
+      }
+      if (version.minor > 0) {
+        return candidate.major === 0 && candidate.minor < version.minor + 1;
+      }
+      return candidate.major === 0 && candidate.minor === 0 && candidate.patch < version.patch + 1;
+    case "~":
+      return cmp >= 0 && candidate.major === version.major && candidate.minor === version.minor;
+    default:
+      return false;
+  }
+}
+
+function satisfiesRequirement(candidateStr, requirementStr, { isPrerelease = false } = {}) {
+  const candidate = parseSemver(candidateStr);
+  if (!candidate) {
+    return false;
+  }
+  const comparators = parseRequirement(requirementStr);
+  if (!comparators) {
+    return false;
+  }
+  const candidateIsPrerelease = isPrerelease || candidate.prerelease.length > 0;
+  if (candidateIsPrerelease) {
+    const allowedByPrerelease = comparators.some(
+      (c) =>
+        c.version.prerelease.length > 0 &&
+        c.version.major === candidate.major &&
+        c.version.minor === candidate.minor &&
+        c.version.patch === candidate.patch,
+    );
+    if (!allowedByPrerelease) {
+      return false;
+    }
+  }
+  return comparators.every((comparator) => satisfiesComparator(candidate, comparator));
+}
+
+function selectHighestMatchingRelease(releases, requirementStr) {
+  if (!Array.isArray(releases)) {
+    return null;
+  }
+  let best = null;
+  for (const release of releases) {
+    if (!release || release.draft === true || typeof release.tag_name !== "string") {
+      continue;
+    }
+    const tag = release.tag_name;
+    if (!satisfiesRequirement(tag, requirementStr, { isPrerelease: Boolean(release.prerelease) })) {
+      continue;
+    }
+    const parsed = parseSemver(tag);
+    if (!best || compareSemver(parsed, best.parsed) > 0) {
+      best = { tag, parsed };
+    }
+  }
+  return best ? best.tag : null;
+}
+
+module.exports = {
+  compareSemver,
+  isExactSemver,
+  isSemverRequirement,
+  parseRequirement,
+  parseSemver,
+  satisfiesRequirement,
+  selectHighestMatchingRelease,
 };
 
 
@@ -364,17 +647,18 @@ module.exports = {
 /***/ ((module, __unused_webpack_exports, __nccwpck_require__) => {
 
 const path = __nccwpck_require__(1017);
+const { isExactSemver, isSemverRequirement, satisfiesRequirement } = __nccwpck_require__(4107);
 
-const CALCIT_VERSION = /:calcit-version\s+\|?([^\s)\]\}]+)/g;
-const SEMVER_IDENTIFIER = "(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)";
-const SEMVER = new RegExp(
-  `^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-${SEMVER_IDENTIFIER}(?:\\.${SEMVER_IDENTIFIER})*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`,
-);
+const CALCIT_VERSION = /:calcit-version\s+(?:"\|?([^"\r\n]*)"|\|?([^\s)\]\}]+))/g;
 const SUPPORTED_TOOLS = new Set(["calcit", "caps", "cr-wasm"]);
 const DEFAULT_CAPS_VERSION = "0.2.1";
 
+function isValidCalcitSpec(value) {
+  return isExactSemver(value) || isSemverRequirement(value);
+}
+
 function parseCalcitVersion(content, source = "deps.cirru") {
-  const matches = Array.from(content.matchAll(CALCIT_VERSION), (match) => match[1]);
+  const matches = Array.from(content.matchAll(CALCIT_VERSION), (match) => (match[1] ?? match[2]).trim());
 
   if (matches.length === 0) {
     return null;
@@ -382,28 +666,34 @@ function parseCalcitVersion(content, source = "deps.cirru") {
   if (matches.length > 1) {
     throw new Error(`E_SETUP_VERSION_INVALID: found ${matches.length} :calcit-version declarations in ${source}`);
   }
-  if (!SEMVER.test(matches[0])) {
-    throw new Error(`E_SETUP_VERSION_INVALID: '${matches[0]}' in ${source} is not a Calcit release version`);
+  if (!isValidCalcitSpec(matches[0])) {
+    throw new Error(`E_SETUP_VERSION_INVALID: '${matches[0]}' in ${source} is not a Calcit release version or SemVer requirement`);
   }
   return matches[0];
 }
 
 function resolveVersion({ depsContent, depsFile, inputVersion }) {
   const fileVersion = depsContent == null ? null : parseCalcitVersion(depsContent, depsFile);
-  const explicitVersion = inputVersion.trim();
+  const explicitVersion = (inputVersion || "").trim();
 
-  if (fileVersion && explicitVersion && fileVersion !== explicitVersion) {
+  if (explicitVersion && !isValidCalcitSpec(explicitVersion)) {
+    throw new Error(`E_SETUP_VERSION_INVALID: version input '${explicitVersion}' is not a Calcit release version or SemVer requirement`);
+  }
+  if (fileVersion && explicitVersion) {
+    if (fileVersion === explicitVersion) {
+      return { version: fileVersion, source: "deps-file" };
+    }
+    if (!isExactSemver(fileVersion) && isExactSemver(explicitVersion) && satisfiesRequirement(explicitVersion, fileVersion)) {
+      return { version: explicitVersion, source: "input" };
+    }
     throw new Error(
-      `E_SETUP_VERSION_CONFLICT: ${depsFile} declares ${fileVersion}, but the version input requests ${explicitVersion}. Remove the input or make both values identical.`,
+      `E_SETUP_VERSION_CONFLICT: ${depsFile} declares ${fileVersion}, but the version input requests ${explicitVersion}. Remove the input or make both values compatible.`,
     );
   }
   if (fileVersion) {
     return { version: fileVersion, source: "deps-file" };
   }
   if (explicitVersion) {
-    if (!SEMVER.test(explicitVersion)) {
-      throw new Error(`E_SETUP_VERSION_INVALID: version input '${explicitVersion}' is not a Calcit release version`);
-    }
     return { version: explicitVersion, source: "input" };
   }
   throw new Error(
@@ -424,7 +714,7 @@ function resolveDepsFile(workspace, requestedPath) {
 
 function resolveCapsVersion(inputVersion = "") {
   const version = inputVersion.trim() || DEFAULT_CAPS_VERSION;
-  if (!SEMVER.test(version)) {
+  if (!isExactSemver(version)) {
     throw new Error(`E_SETUP_CAPS_VERSION_INVALID: caps-version '${version}' is not a standalone caps release version`);
   }
   return version;

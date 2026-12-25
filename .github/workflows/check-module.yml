@@ -1,0 +1,163 @@
+name: Check Calcit Module
+
+on:
+  workflow_call:
+    inputs:
+      calcit-version:
+        description: "Optional Calcit version or SemVer requirement override (defaults to deps.cirru :calcit-version)"
+        required: false
+        type: string
+        default: ""
+      caps-version:
+        description: "Standalone calcit-caps release version"
+        required: false
+        type: string
+        default: "0.2.1"
+      deps-file:
+        description: "Project-relative path to deps.cirru"
+        required: false
+        type: string
+        default: "deps.cirru"
+      snapshot:
+        description: "Project-relative path to the Calcit snapshot file"
+        required: false
+        type: string
+        default: "calcit.cirru"
+      entries:
+        description: "Whitespace- or comma-separated list of named entries to run (e.g. 'default test' or 'test')"
+        required: false
+        type: string
+        default: ""
+      check-format:
+        description: "Run 'calcit <snapshot> edit format' and verify no diff"
+        required: false
+        type: boolean
+        default: true
+      check-strict:
+        description: "Run 'calcit <snapshot> --check-only --all-defs'"
+        required: false
+        type: boolean
+        default: true
+      check-tests:
+        description: "Run 'calcit <snapshot> test' for definition-attached tests"
+        required: false
+        type: boolean
+        default: false
+      check-docs:
+        description: "Run 'docs format-md --check' and 'docs check-md --failures-only' on docs-files"
+        required: false
+        type: boolean
+        default: false
+      docs-files:
+        description: "Whitespace- or comma-separated Markdown files checked when check-docs is true"
+        required: false
+        type: string
+        default: "README.md"
+      node-version:
+        description: "Optional Node.js version to set up when module entries or tests require Node"
+        required: false
+        type: string
+        default: ""
+    outputs:
+      calcit-version:
+        description: "Resolved Calcit version"
+        value: ${{ jobs.check.outputs.calcit-version }}
+      caps-version:
+        description: "Resolved calcit-caps version"
+        value: ${{ jobs.check.outputs.caps-version }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check Calcit module
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      calcit-version: ${{ steps.setup-calcit.outputs.version }}
+      caps-version: ${{ steps.setup-calcit.outputs.caps-version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Setup Node.js
+        if: ${{ inputs.node-version != '' }}
+        uses: actions/setup-node@v6.5.0
+        with:
+          node-version: ${{ inputs.node-version }}
+
+      - name: Setup Calcit
+        id: setup-calcit
+        uses: calcit-lang/setup-calcit@v1.6.0
+        with:
+          version: ${{ inputs.calcit-version }}
+          deps-file: ${{ inputs.deps-file }}
+          caps-version: ${{ inputs.caps-version }}
+          tools: calcit,caps
+          github-token: ${{ github.token }}
+
+      - name: Install Calcit modules
+        env:
+          DEPS_FILE: ${{ inputs.deps-file }}
+        run: |
+          if [ -f "$DEPS_FILE" ]; then
+            caps --ci
+          fi
+
+      - name: Check Snapshot format
+        if: ${{ inputs.check-format }}
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: |
+          calcit "$SNAPSHOT" edit format
+          git diff --exit-code -- "$SNAPSHOT"
+
+      - name: Check strict types and all definitions
+        if: ${{ inputs.check-strict }}
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: calcit "$SNAPSHOT" --check-only --all-defs
+
+      - name: Run definition-attached tests
+        if: ${{ inputs.check-tests }}
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+        run: calcit "$SNAPSHOT" test
+
+      - name: Run Calcit entries
+        if: ${{ inputs.entries != '' }}
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+          ENTRIES: ${{ inputs.entries }}
+        run: |
+          IFS=', ' read -r -a entry_list <<< "$ENTRIES"
+          for entry in "${entry_list[@]}"; do
+            [ -z "$entry" ] && continue
+            if [ "$entry" = "default" ]; then
+              echo "::group::calcit $SNAPSHOT"
+              calcit "$SNAPSHOT"
+              echo "::endgroup::"
+            else
+              echo "::group::calcit $SNAPSHOT --entry $entry"
+              calcit "$SNAPSHOT" --entry "$entry"
+              echo "::endgroup::"
+            fi
+          done
+
+      - name: Check Markdown documentation
+        if: ${{ inputs.check-docs }}
+        env:
+          SNAPSHOT: ${{ inputs.snapshot }}
+          DOCS_FILES: ${{ inputs.docs-files }}
+        run: |
+          IFS=', ' read -r -a doc_list <<< "$DOCS_FILES"
+          for doc in "${doc_list[@]}"; do
+            [ -z "$doc" ] && continue
+            echo "::group::Check $doc"
+            calcit "$SNAPSHOT" docs format-md "$doc" --check
+            calcit "$SNAPSHOT" docs check-md "$doc" --failures-only
+            echo "::endgroup::"
+          done

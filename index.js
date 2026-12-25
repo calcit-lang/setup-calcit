@@ -2,6 +2,7 @@ const fs = require("fs");
 const { execFileSync } = require("child_process");
 const core = require("@actions/core");
 const tc = require("@actions/tool-cache");
+const { isExactSemver } = require("./lib/semver");
 const { resolveCapsVersion, resolveDepsFile, resolveToolOutput, resolveTools, resolveVersion } = require("./lib/version");
 const {
   assertSupportedPlatform,
@@ -10,6 +11,7 @@ const {
   ensureCrCompatibilityLink,
   installStandaloneCaps,
   installTool,
+  resolveCalcitReleaseVersion,
 } = require("./lib/install");
 
 const crWasm = core.getInput("cr-wasm") === "true";
@@ -28,7 +30,7 @@ async function setup() {
   assertSupportedPlatform();
   const { file: depsFile, resolvedFile } = resolveDepsFile(workspace, core.getInput("deps-file"));
   const depsContent = fs.existsSync(resolvedFile) ? fs.readFileSync(resolvedFile, "utf8") : null;
-  const { version, source } = resolveVersion({
+  const { version: declaredVersion, source } = resolveVersion({
     depsContent,
     depsFile,
     inputVersion: core.getInput("version"),
@@ -37,10 +39,13 @@ async function setup() {
   const tools = resolveTools(toolsInput, crWasm);
   const outputTools = resolveToolOutput(toolsInput, crWasm);
   const capsVersion = resolveCapsVersion(core.getInput("caps-version"));
+  const downloads = { toolCache: tc, info: core.info, apiToken: core.getInput("github-token") };
+  const version = isExactSemver(declaredVersion)
+    ? declaredVersion
+    : await resolveCalcitReleaseVersion({ requirement: declaredVersion, ...downloads });
 
   core.info(`Setting up Calcit ${version} from ${source}${depsContent == null ? " (no deps file found)" : ""}`);
   const needsCalcitRelease = tools.some((bin) => bin !== "caps");
-  const downloads = { toolCache: tc, info: core.info, apiToken: core.getInput("github-token") };
   const [manifest, capsManifest] = await Promise.all([
     needsCalcitRelease ? downloadReleaseManifest({ version, ...downloads }) : null,
     tools.includes("caps") ? downloadCapsReleaseManifest({ version: capsVersion, ...downloads }) : null,

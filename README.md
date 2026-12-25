@@ -4,8 +4,14 @@
 only Calcit version source is `deps.cirru`:
 
 ```cirru.no-check
-{} $ :calcit-version |0.14.3
+{} $ :calcit-version |0.79.0
 ```
+
+`:calcit-version` also accepts a SemVer requirement such as `|>=0.79.0`, `|^0.79.0`, or `"|>=0.79.0, <0.80.0"`.
+When a SemVer requirement is declared and the `version` input is omitted, `setup-calcit` resolves the
+highest matching non-draft release tag from `calcit-lang/calcit` GitHub Releases (skipping prereleases
+unless explicitly requested in the requirement). Bare exact versions like `|0.79.0` continue to resolve
+directly to that exact tag without querying the Releases API.
 
 ### Normal usage
 
@@ -39,9 +45,9 @@ run your tests.
   error. New workflows can explicitly use `tools: calcit,caps`.
 - `caps-version`: independent `calcit-caps` release; defaults to the cross-project-verified `0.2.1`.
   It does not follow `deps.cirru :calcit-version` and is cached separately.
-- `github-token`: optional read-only token for Release API fallback requests when unauthenticated API limits are an issue.
+- `github-token`: optional read-only token for GitHub Release API requests (SemVer requirement resolution and download fallback) when unauthenticated API limits are an issue.
 - `cr-wasm`: compatibility input that adds `cr-wasm` to `tools`.
-- `version`: fallback only for a task without `deps.cirru`. If both sources exist, values must match.
+- `version`: fallback for a task without `deps.cirru`, or an exact version override compatible with a SemVer requirement in `deps.cirru`. If both sources are exact versions, they must match.
 
 The Action rejects malformed, duplicate, or conflicting declarations before downloading anything. A
 missing selected file or a file without `:calcit-version` can use `version`; without either source it
@@ -63,6 +69,38 @@ Standalone caps is downloaded as a prebuilt Linux x64 executable and verified ag
 `caps-release-manifest.json` SHA-256 and byte-size record before it is cached or added to `PATH`; setup no
 longer invokes Cargo to compile it. Calcit release manifests do not own or verify caps, and a `tools: caps`
 setup does not request a Calcit release manifest.
+
+### Reusable Module CI Workflow
+
+Calcit library repositories can call the tool-agnostic reusable workflow
+`.github/workflows/check-module.yml` instead of duplicating setup, formatting, strict check, test, and
+documentation steps:
+
+```yaml
+jobs:
+  check:
+    uses: calcit-lang/setup-calcit/.github/workflows/check-module.yml@v1.6.0
+    with:
+      entries: "test"
+      check-format: true
+      check-strict: true
+      check-tests: true
+      check-docs: true
+```
+
+Supported `with:` inputs:
+
+- `calcit-version`: optional Calcit version or SemVer requirement override (defaults to `deps.cirru :calcit-version`).
+- `caps-version`: standalone `calcit-caps` release version (defaults to `0.2.1`).
+- `deps-file`: project-relative path to `deps.cirru` (defaults to `deps.cirru`).
+- `snapshot`: project-relative path to the Calcit snapshot (defaults to `calcit.cirru`).
+- `entries`: whitespace- or comma-separated entry names to execute (e.g. `default test` or `test`).
+- `check-format`: run `calcit <snapshot> edit format` and fail on diff (default `true`).
+- `check-strict`: run `calcit <snapshot> --check-only --all-defs` (default `true`).
+- `check-tests`: run `calcit <snapshot> test` (default `false`).
+- `check-docs`: run `docs format-md --check` and `docs check-md --failures-only` on `docs-files` (default `false`).
+- `docs-files`: whitespace- or comma-separated Markdown files checked when `check-docs` is `true` (default `README.md`).
+- `node-version`: optional Node.js version to set up when module entries or tests require Node.
 
 ### Migrating from setup-cr
 
