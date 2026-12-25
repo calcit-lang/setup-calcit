@@ -43,7 +43,7 @@ run your tests.
 - `tools`: comma-separated tools to install; defaults to `cr,caps` for v1 compatibility, and also accepts
   `cr-wasm`. `cr` is a compatibility alias for the canonical `calcit` tool; requesting both is a duplicate
   error. New workflows can explicitly use `tools: calcit,caps`.
-- `caps-version`: independent `calcit-caps` release; defaults to the cross-project-verified `0.2.1`.
+- `caps-version`: independent `calcit-caps` release; defaults to the cross-project-verified `0.3.0`.
   It does not follow `deps.cirru :calcit-version` and is cached separately.
 - `github-token`: optional read-only token for GitHub Release API requests (SemVer requirement resolution and download fallback) when unauthenticated API limits are an issue.
 - `cr-wasm`: compatibility input that adds `cr-wasm` to `tools`.
@@ -91,7 +91,7 @@ jobs:
 Supported `with:` inputs:
 
 - `calcit-version`: optional Calcit version or SemVer requirement override (defaults to `deps.cirru :calcit-version`).
-- `caps-version`: standalone `calcit-caps` release version (defaults to `0.2.1`).
+- `caps-version`: standalone `calcit-caps` release version (defaults to `0.3.0`).
 - `deps-file`: project-relative path to `deps.cirru` (defaults to `deps.cirru`).
 - `snapshot`: project-relative path to the Calcit snapshot (defaults to `calcit.cirru`).
 - `entries`: whitespace- or comma-separated entry names to execute (e.g. `default test` or `test`).

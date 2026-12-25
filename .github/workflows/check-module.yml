@@ -12,7 +12,7 @@ on:
         description: "Standalone calcit-caps release version"
         required: false
         type: string
-        default: "0.2.1"
+        default: "0.3.0"
       deps-file:
         description: "Project-relative path to deps.cirru"
         required: false

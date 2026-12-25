@@ -651,7 +651,7 @@ const { isExactSemver, isSemverRequirement, satisfiesRequirement } = __nccwpck_r
 
 const CALCIT_VERSION = /:calcit-version\s+(?:"\|?([^"\r\n]*)"|\|?([^\s)\]\}]+))/g;
 const SUPPORTED_TOOLS = new Set(["calcit", "caps", "cr-wasm"]);
-const DEFAULT_CAPS_VERSION = "0.2.1";
+const DEFAULT_CAPS_VERSION = "0.3.0";
 
 function isValidCalcitSpec(value) {
   return isExactSemver(value) || isSemverRequirement(value);
