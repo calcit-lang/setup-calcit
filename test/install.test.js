@@ -10,13 +10,21 @@ const {
   downloadCapsReleaseManifest,
   downloadReleaseManifest,
   downloadUrl,
+  downloadWasmtimeSha256,
   ensureCrCompatibilityLink,
   installStandaloneCaps,
+  installStandaloneWasmtime,
   installTool,
   manifestUrl,
+  parseWasmtimeSha256,
   resolveCalcitReleaseVersion,
+  resolveWasmtimePlatformAsset,
   standaloneCapsCacheName,
+  standaloneWasmtimeCacheName,
   verifyAssetChecksum,
+  wasmtimeDownloadUrl,
+  wasmtimeSha256Url,
+  wasmtimeTargetDylibPath,
 } = require("../lib/install");
 
 test("accepts only the released Linux x64 artifact platform", () => {
@@ -527,5 +535,211 @@ test("fails with E_SETUP_RELEASES_FETCH when GitHub Releases API cannot be read"
       },
     }),
     /E_SETUP_RELEASES_FETCH:.*rate limit/,
+  );
+});
+
+test("resolves platform assets and zero-config discovery paths for opt-in calcit_wasmtime", () => {
+  assert.equal(standaloneWasmtimeCacheName(), "calcit-wasmtime-release");
+  assert.deepEqual(resolveWasmtimePlatformAsset("linux", "x64"), {
+    assetName: "libcalcit_wasmtime-linux-x86_64.so",
+    dylibName: "libcalcit_wasmtime.so",
+  });
+  assert.deepEqual(resolveWasmtimePlatformAsset("linux", "arm64"), {
+    assetName: "libcalcit_wasmtime-linux-aarch64.so",
+    dylibName: "libcalcit_wasmtime.so",
+  });
+  assert.deepEqual(resolveWasmtimePlatformAsset("darwin", "arm64"), {
+    assetName: "libcalcit_wasmtime-darwin-aarch64.dylib",
+    dylibName: "libcalcit_wasmtime.dylib",
+  });
+  assert.throws(() => resolveWasmtimePlatformAsset("darwin", "x64"), /E_SETUP_PLATFORM_UNSUPPORTED/);
+  assert.throws(() => resolveWasmtimePlatformAsset("win32", "x64"), /E_SETUP_PLATFORM_UNSUPPORTED/);
+
+  assert.doesNotThrow(() => assertSupportedPlatform("darwin", "arm64", ["calcit_wasmtime"]));
+  assert.doesNotThrow(() => assertSupportedPlatform("linux", "arm64", ["calcit_wasmtime"]));
+  assert.throws(
+    () => assertSupportedPlatform("darwin", "arm64", ["calcit", "caps", "calcit_wasmtime"]),
+    /E_SETUP_PLATFORM_UNSUPPORTED/,
+  );
+
+  assert.equal(
+    wasmtimeTargetDylibPath({ homeDir: "/home/runner", platform: "linux", arch: "x64" }),
+    "/home/runner/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.so",
+  );
+  assert.equal(
+    wasmtimeTargetDylibPath({ homeDir: "/home/runner", platform: "linux", arch: "arm64" }),
+    "/home/runner/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.so",
+  );
+  assert.equal(
+    wasmtimeTargetDylibPath({ homeDir: "/Users/runner", platform: "darwin", arch: "arm64" }),
+    "/Users/runner/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.dylib",
+  );
+  assert.equal(
+    wasmtimeDownloadUrl("libcalcit_wasmtime-linux-x86_64.so", "0.3.1"),
+    "https://github.com/calcit-lang/calcit_wasmtime/releases/download/0.3.1/libcalcit_wasmtime-linux-x86_64.so",
+  );
+  assert.equal(
+    wasmtimeSha256Url("libcalcit_wasmtime-linux-x86_64.so", "0.3.1"),
+    "https://github.com/calcit-lang/calcit_wasmtime/releases/download/0.3.1/libcalcit_wasmtime-linux-x86_64.so.sha256",
+  );
+});
+
+test("parses and validates calcit_wasmtime .sha256 sidecar files", async () => {
+  const hash = "b".repeat(64);
+  assert.equal(
+    parseWasmtimeSha256(`${hash}  libcalcit_wasmtime-linux-x86_64.so\n`, "libcalcit_wasmtime-linux-x86_64.so", "0.3.1"),
+    hash,
+  );
+  assert.equal(
+    parseWasmtimeSha256(`${hash.toUpperCase()} *libcalcit_wasmtime-darwin-aarch64.dylib`, "libcalcit_wasmtime-darwin-aarch64.dylib", "0.3.1"),
+    hash,
+  );
+  assert.equal(parseWasmtimeSha256(hash, "libcalcit_wasmtime-linux-x86_64.so", "0.3.1"), hash);
+  assert.throws(
+    () => parseWasmtimeSha256("not-a-sha256", "libcalcit_wasmtime-linux-x86_64.so", "0.3.1"),
+    /E_SETUP_WASMTIME_CHECKSUM_INVALID/,
+  );
+  assert.throws(
+    () => parseWasmtimeSha256(`${hash}  wrong-file.so`, "libcalcit_wasmtime-linux-x86_64.so", "0.3.1"),
+    /E_SETUP_WASMTIME_CHECKSUM_INVALID/,
+  );
+
+  const downloadedSha = await downloadWasmtimeSha256({
+    assetName: "libcalcit_wasmtime-linux-x86_64.so",
+    version: "0.3.1",
+    toolCache: {
+      downloadTool: async (url) => {
+        assert.equal(url, wasmtimeSha256Url("libcalcit_wasmtime-linux-x86_64.so", "0.3.1"));
+        return "/runner/temp/wasmtime.sha256";
+      },
+    },
+    fileSystem: {
+      readFileSync: () => `${hash}  libcalcit_wasmtime-linux-x86_64.so\n`,
+    },
+  });
+  assert.equal(downloadedSha, hash);
+});
+
+test("downloads, verifies .sha256, caches, and installs calcit_wasmtime into ~/.config/calcit/modules/calcit_wasmtime/dylibs", async () => {
+  const calls = [];
+  const dylibBytes = Buffer.from("ELF-prebuilt-calcit-wasmtime");
+  const sha = createHash("sha256").update(dylibBytes).digest("hex");
+  const assetName = "libcalcit_wasmtime-linux-x86_64.so";
+  const result = await installStandaloneWasmtime({
+    version: "0.3.1",
+    platform: "linux",
+    arch: "x64",
+    homeDir: "/home/runner",
+    toolCache: {
+      find: (tool, version) => {
+        calls.push(["find", tool, version]);
+        return "";
+      },
+      downloadTool: async (url) => {
+        calls.push(["download", url]);
+        return url.endsWith(".sha256") ? "/runner/temp/dylib.sha256" : "/runner/temp/dylib.so";
+      },
+      cacheFile: async (source, target, tool, version) => {
+        calls.push(["cache", source, target, tool, version]);
+        return "/runner/tool-cache/calcit-wasmtime-release/0.3.1/x64";
+      },
+    },
+    fileSystem: {
+      readFileSync: (file) =>
+        file === "/runner/temp/dylib.sha256" ? `${sha}  ${assetName}\n` : dylibBytes,
+      mkdirSync: (dir, opts) => calls.push(["mkdir", dir, opts]),
+      copyFileSync: (src, dest) => calls.push(["copy", src, dest]),
+      chmodSync: (file, mode) => calls.push(["chmod", file, mode]),
+    },
+  });
+
+  const expectedTarget = "/home/runner/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.so";
+  assert.deepEqual(calls, [
+    ["download", wasmtimeSha256Url(assetName, "0.3.1")],
+    ["find", "calcit-wasmtime-release", "0.3.1"],
+    ["download", wasmtimeDownloadUrl(assetName, "0.3.1")],
+    ["cache", "/runner/temp/dylib.so", assetName, "calcit-wasmtime-release", "0.3.1"],
+    ["mkdir", "/home/runner/.config/calcit/modules/calcit_wasmtime/dylibs", { recursive: true }],
+    ["copy", `/runner/tool-cache/calcit-wasmtime-release/0.3.1/x64/${assetName}`, expectedTarget],
+    ["chmod", expectedTarget, 0o755],
+  ]);
+  assert.deepEqual(result, {
+    bin: "calcit_wasmtime",
+    assetName,
+    dylibName: "libcalcit_wasmtime.so",
+    executable: expectedTarget,
+    targetPath: expectedTarget,
+    installDir: "/runner/tool-cache/calcit-wasmtime-release/0.3.1/x64",
+    cacheHit: false,
+    addToPath: false,
+  });
+});
+
+test("restores calcit_wasmtime from tool-cache after verifying .sha256 and copies to macOS dylib discovery path", async () => {
+  const calls = [];
+  const dylibBytes = Buffer.from("MachO-prebuilt-calcit-wasmtime");
+  const sha = createHash("sha256").update(dylibBytes).digest("hex");
+  const assetName = "libcalcit_wasmtime-darwin-aarch64.dylib";
+  const cachedDir = "/runner/tool-cache/calcit-wasmtime-release/0.3.1/arm64";
+  const expectedTarget = "/Users/runner/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.dylib";
+
+  const result = await installStandaloneWasmtime({
+    version: "0.3.1",
+    platform: "darwin",
+    arch: "arm64",
+    homeDir: "/Users/runner",
+    toolCache: {
+      find: (tool, version) => {
+        assert.equal(tool, "calcit-wasmtime-release");
+        assert.equal(version, "0.3.1");
+        return cachedDir;
+      },
+      downloadTool: async (url) => {
+        assert.equal(url, wasmtimeSha256Url(assetName, "0.3.1"));
+        return "/runner/temp/dylib.sha256";
+      },
+      cacheFile: () => assert.fail("a cache hit must not re-cache the dylib"),
+    },
+    fileSystem: {
+      readFileSync: (file) =>
+        file === "/runner/temp/dylib.sha256" ? `${sha}  ${assetName}\n` : dylibBytes,
+      mkdirSync: (dir, opts) => calls.push(["mkdir", dir, opts]),
+      copyFileSync: (src, dest) => calls.push(["copy", src, dest]),
+      chmodSync: (file, mode) => calls.push(["chmod", file, mode]),
+    },
+  });
+
+  assert.equal(result.cacheHit, true);
+  assert.equal(result.addToPath, false);
+  assert.equal(result.targetPath, expectedTarget);
+  assert.deepEqual(calls, [
+    ["mkdir", "/Users/runner/.config/calcit/modules/calcit_wasmtime/dylibs", { recursive: true }],
+    ["copy", `${cachedDir}/${assetName}`, expectedTarget],
+    ["chmod", expectedTarget, 0o755],
+  ]);
+});
+
+test("rejects calcit_wasmtime dylib with a mismatched .sha256 before caching or installing", async () => {
+  const assetName = "libcalcit_wasmtime-linux-x86_64.so";
+  await assert.rejects(
+    installStandaloneWasmtime({
+      version: "0.3.1",
+      platform: "linux",
+      arch: "x64",
+      homeDir: "/home/runner",
+      toolCache: {
+        find: () => "",
+        downloadTool: async (url) => (url.endsWith(".sha256") ? "/runner/temp/dylib.sha256" : "/runner/temp/dylib.so"),
+        cacheFile: () => assert.fail("a mismatched dylib must not be cached"),
+      },
+      fileSystem: {
+        readFileSync: (file) =>
+          file === "/runner/temp/dylib.sha256" ? `${"0".repeat(64)}  ${assetName}\n` : Buffer.from("tampered"),
+        mkdirSync: () => assert.fail("a mismatched dylib must not create target dirs"),
+        copyFileSync: () => assert.fail("a mismatched dylib must not be installed"),
+        chmodSync: () => {},
+      },
+    }),
+    /E_SETUP_CHECKSUM_MISMATCH/,
   );
 });

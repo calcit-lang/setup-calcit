@@ -18,7 +18,7 @@ directly to that exact tag without querying the Releases API.
 ```yml
 - uses: actions/checkout@v4
 
-- uses: calcit-lang/setup-calcit@v1
+- uses: calcit-lang/setup-calcit@v1.7.0
 ```
 
 This downloads `calcit` for the version in `deps.cirru` and downloads the independently versioned
@@ -35,26 +35,50 @@ New and edited commands should use `calcit`:
 The Action only installs tools. It does not install modules, format a Snapshot, run a quality gate, or
 run your tests.
 
+### Opt-in Native `defwasm-import` host plugin (`calcit_wasmtime`)
+
+Ordinary projects do not download or install `calcit_wasmtime`. Projects whose Native `calcit` / `calcit test`
+runs execute `defwasm-import` WASI Components (such as `calcit.std` `crypto`/`hash`/`date`/`compress` or
+`calcit-regex`) can explicitly add `calcit_wasmtime` to `tools`:
+
+```yml
+- uses: calcit-lang/setup-calcit@v1.7.0
+  with:
+    deps-file: deps.cirru
+    tools: calcit,caps,calcit_wasmtime
+```
+
+When `calcit_wasmtime` is requested in `tools`, `setup-calcit` downloads the matching prebuilt dynamic library
+from `calcit-lang/calcit_wasmtime` (`libcalcit_wasmtime-linux-x86_64.so`, `libcalcit_wasmtime-linux-aarch64.so`,
+or `libcalcit_wasmtime-darwin-aarch64.dylib`), verifies its `.sha256` checksum, caches it in the runner tool
+cache, and installs it to `~/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.{so,dylib}` where
+`calcit` discovers it automatically.
+
 ### Inputs
 
 - `deps-file`: project-relative path to `deps.cirru`; defaults to the workspace root. If the selected
   file does not exist, it is treated as a task without a project declaration and requires the `version`
   fallback input.
 - `tools`: comma-separated tools to install; defaults to `cr,caps` for v1 compatibility, and also accepts
-  `cr-wasm`. `cr` is a compatibility alias for the canonical `calcit` tool; requesting both is a duplicate
-  error. New workflows can explicitly use `tools: calcit,caps`.
+  `cr-wasm` and `calcit_wasmtime` (alias `wasmtime-bridge`). `cr` is a compatibility alias for the canonical
+  `calcit` tool; requesting both canonical and alias names is a duplicate error. `calcit_wasmtime` is strictly
+  opt-in and never installed unless listed in `tools`.
 - `caps-version`: independent `calcit-caps` release; defaults to the cross-project-verified `0.3.0`.
   It does not follow `deps.cirru :calcit-version` and is cached separately.
+- `wasmtime-version`: independent `calcit_wasmtime` release; defaults to `0.3.1` and is consulted only when
+  `calcit_wasmtime` is requested in `tools`.
 - `github-token`: optional read-only token for GitHub Release API requests (SemVer requirement resolution and download fallback) when unauthenticated API limits are an issue.
 - `cr-wasm`: compatibility input that adds `cr-wasm` to `tools`.
 - `version`: fallback for a task without `deps.cirru`, or an exact version override compatible with a SemVer requirement in `deps.cirru`. If both sources are exact versions, they must match.
 
 The Action rejects malformed, duplicate, or conflicting declarations before downloading anything. A
 missing selected file or a file without `:calcit-version` can use `version`; without either source it
-fails with `E_SETUP_VERSION_MISSING`. It exposes `version`, `version-source`, `caps-version`, `deps-file`,
-`tools`, and `cache-hit` as outputs.
+fails with `E_SETUP_VERSION_MISSING`. It exposes `version`, `version-source`, `caps-version`,
+`wasmtime-version`, `deps-file`, `tools`, and `cache-hit` as outputs.
 
-`bundle_calcit`/`bundler` are no longer supported. The current release assets support Linux x64 runners.
+`bundle_calcit`/`bundler` are no longer supported. The current CLI release assets (`calcit`, `caps`, `cr-wasm`)
+support Linux x64 runners; standalone `tools: calcit_wasmtime` supports `linux/x64`, `linux/arm64`, and
+`darwin/arm64`.
 The Action caches each installed tool in the runner tool cache, so repeated setup steps in the same job
 reuse it. Its `cache-hit` output is `true` only when every requested tool came from that cache. Releases
 that publish `calcit-release-manifest.json` are verified against its SHA-256 and byte-size record before a
@@ -79,7 +103,7 @@ documentation steps:
 ```yaml
 jobs:
   check:
-    uses: calcit-lang/setup-calcit/.github/workflows/check-module.yml@v1.6.0
+    uses: calcit-lang/setup-calcit/.github/workflows/check-module.yml@v1.7.0
     with:
       entries: "test"
       check-format: true
@@ -107,11 +131,11 @@ Supported `with:` inputs:
 GitHub Actions does not follow action-repository rename redirects. Therefore
 [`calcit-lang/setup-cr`](https://github.com/calcit-lang/setup-cr) remains the
 legacy Action and existing workflows do not need to change. New projects should
-use `calcit-lang/setup-calcit@v1`; migrating an existing project is an explicit,
+use `calcit-lang/setup-calcit@v1.7.0`; migrating an existing project is an explicit,
 one-line replacement after its CI has passed:
 
 ```yaml
-- uses: calcit-lang/setup-calcit@v1
+- uses: calcit-lang/setup-calcit@v1.7.0
 ```
 
 The version outputs remain stable during migration, and v1 accepts the old

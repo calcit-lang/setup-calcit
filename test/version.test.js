@@ -1,5 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const path = require("node:path");
 
 const {
@@ -9,6 +10,7 @@ const {
   resolveToolOutput,
   resolveTools,
   resolveVersion,
+  resolveWasmtimeVersion,
 } = require("../lib/version");
 
 test("reads one Calcit version or SemVer requirement from deps.cirru", () => {
@@ -79,12 +81,35 @@ test("resolves the independent caps release separately from Calcit", () => {
   assert.throws(() => resolveCapsVersion("main"), /E_SETUP_CAPS_VERSION_INVALID/);
 });
 
-test("normalizes requested tools without bundler", () => {
-  assert.deepEqual(resolveTools("", false), ["calcit", "caps"]);
-  assert.deepEqual(resolveTools("cr,caps", false), ["calcit", "caps"]);
-  assert.deepEqual(resolveTools("calcit,caps", true), ["calcit", "caps", "cr-wasm"]);
+test("resolves the independent calcit_wasmtime release separately from Calcit", () => {
+  assert.equal(resolveWasmtimeVersion(), "0.3.1");
+  assert.equal(resolveWasmtimeVersion(""), "0.3.1");
+  assert.equal(resolveWasmtimeVersion("0.3.0"), "0.3.0");
+  assert.equal(resolveWasmtimeVersion("0.4.0-rc.1"), "0.4.0-rc.1");
+  assert.throws(() => resolveWasmtimeVersion("main"), /E_SETUP_WASMTIME_VERSION_INVALID/);
+});
+
+test("keeps calcit_wasmtime strictly opt-in and never enabled by default tools", () => {
+  const actionYml = fs.readFileSync(path.join(__dirname, "..", "action.yml"), "utf8");
+  assert.match(actionYml, /tools:\s*\n(?:\s+.*\n)*?\s+default:\s*"cr,caps"/);
+
+  for (const defaultLike of ["", "cr,caps", "calcit,caps"]) {
+    const resolved = resolveTools(defaultLike, false);
+    assert.deepEqual(resolved, ["calcit", "caps"]);
+    assert.equal(resolved.includes("calcit_wasmtime"), false);
+  }
   assert.deepEqual(resolveToolOutput("", false), ["cr", "caps"]);
   assert.deepEqual(resolveToolOutput("calcit,caps", false), ["calcit", "caps"]);
+});
+
+test("normalizes requested tools including opt-in calcit_wasmtime and rejects unknown or duplicate tools", () => {
+  assert.deepEqual(resolveTools("calcit,caps", true), ["calcit", "caps", "cr-wasm"]);
+  assert.deepEqual(resolveTools("calcit,caps,calcit_wasmtime", false), ["calcit", "caps", "calcit_wasmtime"]);
+  assert.deepEqual(resolveTools("calcit,caps,wasmtime-bridge", false), ["calcit", "caps", "calcit_wasmtime"]);
+  assert.deepEqual(resolveTools("calcit_wasmtime", false), ["calcit_wasmtime"]);
+  assert.deepEqual(resolveToolOutput("calcit,caps,calcit_wasmtime", false), ["calcit", "caps", "calcit_wasmtime"]);
+  assert.deepEqual(resolveToolOutput("calcit,caps,wasmtime-bridge", false), ["calcit", "caps", "wasmtime-bridge"]);
   assert.throws(() => resolveTools("calcit,bundle_calcit", false), /E_SETUP_TOOL_UNKNOWN/);
   assert.throws(() => resolveTools("cr,calcit", false), /E_SETUP_TOOL_DUPLICATE/);
+  assert.throws(() => resolveTools("calcit_wasmtime,wasmtime-bridge", false), /E_SETUP_TOOL_DUPLICATE/);
 });

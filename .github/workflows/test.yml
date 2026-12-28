@@ -28,7 +28,7 @@ jobs:
         deps-file: test-fixtures/deps.cirru
         tools: caps
 
-    - name: Setup current Calcit release
+    - name: Setup current Calcit release (default tools)
       id: setup
       uses: ./
       with:
@@ -40,17 +40,48 @@ jobs:
       with:
         deps-file: test-fixtures/deps.cirru
 
-    - name: Capture Calcit
+    - name: Verify default tools never install calcit_wasmtime
       run: |
         test "${{ steps.setup.outputs.version }}" = "0.38.0"
         test "${{ steps.setup.outputs.version-source }}" = "deps-file"
-        test "${{ steps.setup.outputs.caps-version }}" = "0.2.1"
+        test "${{ steps.setup.outputs.caps-version }}" = "0.3.0"
+        test "${{ steps.setup.outputs.wasmtime-version }}" = ""
         test "${{ steps.setup-caps-only.outputs.tools }}" = "caps"
         test "${{ steps.setup-caps-only.outputs.cache-hit }}" = "false"
         test "${{ steps.setup.outputs.tools }}" = "cr,caps"
         test "${{ steps.setup.outputs.cache-hit }}" = "false"
         test "${{ steps.setup-cached.outputs.cache-hit }}" = "true"
+        test ! -e "$HOME/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.so"
         calcit --help
         caps --help
-        test "$(caps --version)" = "caps 0.2.1"
+        test "$(caps --version)" = "caps 0.3.0"
         cr eval "range 100"
+
+    - name: Opt-in setup with calcit_wasmtime
+      id: setup-wasmtime
+      uses: ./
+      with:
+        deps-file: test-fixtures/deps.cirru
+        tools: calcit,caps,calcit_wasmtime
+
+    - name: Reuse opt-in calcit_wasmtime from runner cache
+      id: setup-wasmtime-cached
+      uses: ./
+      with:
+        deps-file: test-fixtures/deps.cirru
+        tools: calcit,caps,calcit_wasmtime
+
+    - name: Verify installed calcit_wasmtime dylib
+      run: |
+        test "${{ steps.setup-wasmtime.outputs.tools }}" = "calcit,caps,calcit_wasmtime"
+        test "${{ steps.setup-wasmtime.outputs.wasmtime-version }}" = "0.3.1"
+        test "${{ steps.setup-wasmtime.outputs.cache-hit }}" = "false"
+        test "${{ steps.setup-wasmtime-cached.outputs.cache-hit }}" = "true"
+        test -s "$HOME/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.so"
+        python3 - "$HOME/.config/calcit/modules/calcit_wasmtime/dylibs/libcalcit_wasmtime.so" <<'PY'
+        import ctypes, sys
+        lib = ctypes.CDLL(sys.argv[1])
+        lib.calcit_ffi_buffer_version.restype = ctypes.c_uint32
+        assert lib.calcit_ffi_buffer_version() == 1
+        assert getattr(lib, "call_component_calcit_ffi_v1", None) is not None
+        PY
