@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const Module = require("node:module");
 const os = require("node:os");
 const path = require("node:path");
 const { createHash } = require("node:crypto");
@@ -39,83 +40,80 @@ test("setup() never downloads or installs calcit_wasmtime under default tools, a
   let addedPaths = [];
   let requestedUrls = [];
 
-  const corePath = require.resolve("@actions/core");
-  const tcPath = require.resolve("@actions/tool-cache");
   const installPath = require.resolve("../lib/install");
   const indexPath = require.resolve("../index");
 
-  const origCore = require.cache[corePath];
-  const origTc = require.cache[tcPath];
+  const origLoad = Module._load;
   const origHome = process.env.HOME;
   const origWorkspace = process.env.GITHUB_WORKSPACE;
 
   const cachedTools = new Map();
   let dlCounter = 0;
 
+  const mockCore = {
+    getInput: (name) => inputs[name] || "",
+    setOutput: (name, value) => {
+      outputs[name] = value;
+    },
+    addPath: (p) => addedPaths.push(p),
+    info: () => {},
+    setFailed: (msg) => {
+      throw new Error(String(msg));
+    },
+    summary: {
+      addHeading() {
+        return this;
+      },
+      addTable() {
+        return this;
+      },
+      async write() {},
+    },
+  };
+
+  const mockToolCache = {
+    find: (tool, version) => cachedTools.get(`${tool}@${version}`) || "",
+    downloadTool: async (url) => {
+      requestedUrls.push(url);
+      const file = path.join(tempDownloads, `dl-${(dlCounter += 1)}`);
+      if (url.endsWith("/calcit-release-manifest.json")) {
+        fs.writeFileSync(file, calcitManifest);
+      } else if (url.endsWith("/0.80.6/calcit")) {
+        fs.writeFileSync(file, fakeCalcit);
+      } else if (url.endsWith("/caps-release-manifest.json")) {
+        fs.writeFileSync(file, capsManifest);
+      } else if (url.endsWith("/0.3.0/caps")) {
+        fs.writeFileSync(file, fakeCaps);
+      } else if (url.endsWith("/libcalcit_wasmtime-linux-x86_64.so.sha256")) {
+        fs.writeFileSync(file, `${wasmtimeSha}  libcalcit_wasmtime-linux-x86_64.so\n`);
+      } else if (url.endsWith("/libcalcit_wasmtime-linux-x86_64.so")) {
+        fs.writeFileSync(file, fakeWasmtimeSo);
+      } else {
+        throw new Error(`unexpected URL: ${url}`);
+      }
+      return file;
+    },
+    cacheFile: async (source, target, tool, version) => {
+      const dir = path.join(cacheRoot, tool, version);
+      fs.mkdirSync(dir, { recursive: true });
+      fs.copyFileSync(source, path.join(dir, target));
+      cachedTools.set(`${tool}@${version}`, dir);
+      return dir;
+    },
+  };
+
   try {
     process.env.HOME = homeDir;
     process.env.GITHUB_WORKSPACE = workspaceDir;
 
-    require.cache[corePath] = {
-      id: corePath,
-      filename: corePath,
-      loaded: true,
-      exports: {
-        getInput: (name) => inputs[name] || "",
-        setOutput: (name, value) => {
-          outputs[name] = value;
-        },
-        addPath: (p) => addedPaths.push(p),
-        info: () => {},
-        setFailed: (msg) => {
-          throw new Error(String(msg));
-        },
-        summary: {
-          addHeading() {
-            return this;
-          },
-          addTable() {
-            return this;
-          },
-          async write() {},
-        },
-      },
-    };
-
-    require.cache[tcPath] = {
-      id: tcPath,
-      filename: tcPath,
-      loaded: true,
-      exports: {
-        find: (tool, version) => cachedTools.get(`${tool}@${version}`) || "",
-        downloadTool: async (url) => {
-          requestedUrls.push(url);
-          const file = path.join(tempDownloads, `dl-${(dlCounter += 1)}`);
-          if (url.endsWith("/calcit-release-manifest.json")) {
-            fs.writeFileSync(file, calcitManifest);
-          } else if (url.endsWith("/0.80.6/calcit")) {
-            fs.writeFileSync(file, fakeCalcit);
-          } else if (url.endsWith("/caps-release-manifest.json")) {
-            fs.writeFileSync(file, capsManifest);
-          } else if (url.endsWith("/0.3.0/caps")) {
-            fs.writeFileSync(file, fakeCaps);
-          } else if (url.endsWith("/libcalcit_wasmtime-linux-x86_64.so.sha256")) {
-            fs.writeFileSync(file, `${wasmtimeSha}  libcalcit_wasmtime-linux-x86_64.so\n`);
-          } else if (url.endsWith("/libcalcit_wasmtime-linux-x86_64.so")) {
-            fs.writeFileSync(file, fakeWasmtimeSo);
-          } else {
-            throw new Error(`unexpected URL: ${url}`);
-          }
-          return file;
-        },
-        cacheFile: async (source, target, tool, version) => {
-          const dir = path.join(cacheRoot, tool, version);
-          fs.mkdirSync(dir, { recursive: true });
-          fs.copyFileSync(source, path.join(dir, target));
-          cachedTools.set(`${tool}@${version}`, dir);
-          return dir;
-        },
-      },
+    Module._load = function patchedLoad(request, parent, isMain) {
+      if (request === "@actions/core") {
+        return mockCore;
+      }
+      if (request === "@actions/tool-cache") {
+        return mockToolCache;
+      }
+      return origLoad.call(this, request, parent, isMain);
     };
 
     delete require.cache[installPath];
@@ -172,10 +170,7 @@ test("setup() never downloads or installs calcit_wasmtime under default tools, a
       os.arch = origArch;
     }
   } finally {
-    if (origCore) require.cache[corePath] = origCore;
-    else delete require.cache[corePath];
-    if (origTc) require.cache[tcPath] = origTc;
-    else delete require.cache[tcPath];
+    Module._load = origLoad;
     delete require.cache[installPath];
     delete require.cache[indexPath];
     if (origHome === undefined) delete process.env.HOME;
