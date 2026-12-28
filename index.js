@@ -3,19 +3,24 @@ const { execFileSync } = require("child_process");
 const core = require("@actions/core");
 const tc = require("@actions/tool-cache");
 const { isExactSemver } = require("./lib/semver");
-const { resolveCapsVersion, resolveDepsFile, resolveToolOutput, resolveTools, resolveVersion } = require("./lib/version");
+const {
+  resolveCapsVersion,
+  resolveDepsFile,
+  resolveToolOutput,
+  resolveTools,
+  resolveVersion,
+  resolveWasmtimeVersion,
+} = require("./lib/version");
 const {
   assertSupportedPlatform,
   downloadCapsReleaseManifest,
   downloadReleaseManifest,
   ensureCrCompatibilityLink,
   installStandaloneCaps,
+  installStandaloneWasmtime,
   installTool,
   resolveCalcitReleaseVersion,
 } = require("./lib/install");
-
-const crWasm = core.getInput("cr-wasm") === "true";
-const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
 
 function verifyCalcitVersion(executable, version) {
   const reported = execFileSync(executable, ["--version"], { encoding: "utf8" }).trim();
@@ -27,7 +32,13 @@ function verifyCalcitVersion(executable, version) {
 module.exports = setup;
 
 async function setup() {
-  assertSupportedPlatform();
+  const crWasm = core.getInput("cr-wasm") === "true";
+  const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+  const toolsInput = core.getInput("tools");
+  const tools = resolveTools(toolsInput, crWasm);
+  const outputTools = resolveToolOutput(toolsInput, crWasm);
+  assertSupportedPlatform(undefined, undefined, tools);
+
   const { file: depsFile, resolvedFile } = resolveDepsFile(workspace, core.getInput("deps-file"));
   const depsContent = fs.existsSync(resolvedFile) ? fs.readFileSync(resolvedFile, "utf8") : null;
   const { version: declaredVersion, source } = resolveVersion({
@@ -35,30 +46,35 @@ async function setup() {
     depsFile,
     inputVersion: core.getInput("version"),
   });
-  const toolsInput = core.getInput("tools");
-  const tools = resolveTools(toolsInput, crWasm);
-  const outputTools = resolveToolOutput(toolsInput, crWasm);
   const capsVersion = resolveCapsVersion(core.getInput("caps-version"));
+  const wantsWasmtime = tools.includes("calcit_wasmtime");
+  const wasmtimeVersion = wantsWasmtime ? resolveWasmtimeVersion(core.getInput("wasmtime-version")) : "";
   const downloads = { toolCache: tc, info: core.info, apiToken: core.getInput("github-token") };
   const version = isExactSemver(declaredVersion)
     ? declaredVersion
     : await resolveCalcitReleaseVersion({ requirement: declaredVersion, ...downloads });
 
   core.info(`Setting up Calcit ${version} from ${source}${depsContent == null ? " (no deps file found)" : ""}`);
-  const needsCalcitRelease = tools.some((bin) => bin !== "caps");
+  const needsCalcitRelease = tools.some((bin) => bin !== "caps" && bin !== "calcit_wasmtime");
   const [manifest, capsManifest] = await Promise.all([
     needsCalcitRelease ? downloadReleaseManifest({ version, ...downloads }) : null,
     tools.includes("caps") ? downloadCapsReleaseManifest({ version: capsVersion, ...downloads }) : null,
   ]);
   const installations = await Promise.all(
-    tools.map((bin) =>
-      bin === "caps"
-        ? installStandaloneCaps({ version: capsVersion, manifest: capsManifest, ...downloads })
-        : installTool({ bin, version, manifest, ...downloads }),
-    ),
+    tools.map((bin) => {
+      if (bin === "caps") {
+        return installStandaloneCaps({ version: capsVersion, manifest: capsManifest, ...downloads });
+      }
+      if (bin === "calcit_wasmtime") {
+        return installStandaloneWasmtime({ version: wasmtimeVersion, ...downloads });
+      }
+      return installTool({ bin, version, manifest, ...downloads });
+    }),
   );
   for (const installation of installations) {
-    core.addPath(installation.installDir);
+    if (installation.addToPath !== false) {
+      core.addPath(installation.installDir);
+    }
   }
   const calcit = installations.find((installation) => installation.bin === "calcit");
   if (calcit) {
@@ -77,19 +93,24 @@ async function setup() {
   core.setOutput("version", version);
   core.setOutput("version-source", source);
   core.setOutput("caps-version", capsVersion);
+  core.setOutput("wasmtime-version", wasmtimeVersion);
   core.setOutput("deps-file", depsContent == null ? "" : depsFile);
   core.setOutput("tools", outputTools.join(","));
   core.setOutput("cache-hit", String(cacheHit));
-  await core.summary
-    .addHeading("Calcit setup")
-    .addTable([
-      [{ data: "Version", header: true }, version],
-      [{ data: "Caps version", header: true }, capsVersion],
-      [{ data: "Source", header: true }, source],
-      [{ data: "Tools", header: true }, tools.join(", ")],
-      [{ data: "Cache hit", header: true }, String(cacheHit)],
-    ])
-    .write();
+
+  const summaryRows = [
+    [{ data: "Version", header: true }, version],
+    [{ data: "Caps version", header: true }, capsVersion],
+  ];
+  if (wantsWasmtime) {
+    summaryRows.push([{ data: "Wasmtime version", header: true }, wasmtimeVersion]);
+  }
+  summaryRows.push(
+    [{ data: "Source", header: true }, source],
+    [{ data: "Tools", header: true }, tools.join(", ")],
+    [{ data: "Cache hit", header: true }, String(cacheHit)],
+  );
+  await core.summary.addHeading("Calcit setup").addTable(summaryRows).write();
 }
 
 if (require.main === module) {

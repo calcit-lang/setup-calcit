@@ -9,19 +9,24 @@ const { execFileSync } = __nccwpck_require__(2081);
 const core = __nccwpck_require__(2186);
 const tc = __nccwpck_require__(7784);
 const { isExactSemver } = __nccwpck_require__(4107);
-const { resolveCapsVersion, resolveDepsFile, resolveToolOutput, resolveTools, resolveVersion } = __nccwpck_require__(8217);
+const {
+  resolveCapsVersion,
+  resolveDepsFile,
+  resolveToolOutput,
+  resolveTools,
+  resolveVersion,
+  resolveWasmtimeVersion,
+} = __nccwpck_require__(8217);
 const {
   assertSupportedPlatform,
   downloadCapsReleaseManifest,
   downloadReleaseManifest,
   ensureCrCompatibilityLink,
   installStandaloneCaps,
+  installStandaloneWasmtime,
   installTool,
   resolveCalcitReleaseVersion,
 } = __nccwpck_require__(9039);
-
-const crWasm = core.getInput("cr-wasm") === "true";
-const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
 
 function verifyCalcitVersion(executable, version) {
   const reported = execFileSync(executable, ["--version"], { encoding: "utf8" }).trim();
@@ -33,7 +38,13 @@ function verifyCalcitVersion(executable, version) {
 module.exports = setup;
 
 async function setup() {
-  assertSupportedPlatform();
+  const crWasm = core.getInput("cr-wasm") === "true";
+  const workspace = process.env.GITHUB_WORKSPACE || process.cwd();
+  const toolsInput = core.getInput("tools");
+  const tools = resolveTools(toolsInput, crWasm);
+  const outputTools = resolveToolOutput(toolsInput, crWasm);
+  assertSupportedPlatform(undefined, undefined, tools);
+
   const { file: depsFile, resolvedFile } = resolveDepsFile(workspace, core.getInput("deps-file"));
   const depsContent = fs.existsSync(resolvedFile) ? fs.readFileSync(resolvedFile, "utf8") : null;
   const { version: declaredVersion, source } = resolveVersion({
@@ -41,30 +52,35 @@ async function setup() {
     depsFile,
     inputVersion: core.getInput("version"),
   });
-  const toolsInput = core.getInput("tools");
-  const tools = resolveTools(toolsInput, crWasm);
-  const outputTools = resolveToolOutput(toolsInput, crWasm);
   const capsVersion = resolveCapsVersion(core.getInput("caps-version"));
+  const wantsWasmtime = tools.includes("calcit_wasmtime");
+  const wasmtimeVersion = wantsWasmtime ? resolveWasmtimeVersion(core.getInput("wasmtime-version")) : "";
   const downloads = { toolCache: tc, info: core.info, apiToken: core.getInput("github-token") };
   const version = isExactSemver(declaredVersion)
     ? declaredVersion
     : await resolveCalcitReleaseVersion({ requirement: declaredVersion, ...downloads });
 
   core.info(`Setting up Calcit ${version} from ${source}${depsContent == null ? " (no deps file found)" : ""}`);
-  const needsCalcitRelease = tools.some((bin) => bin !== "caps");
+  const needsCalcitRelease = tools.some((bin) => bin !== "caps" && bin !== "calcit_wasmtime");
   const [manifest, capsManifest] = await Promise.all([
     needsCalcitRelease ? downloadReleaseManifest({ version, ...downloads }) : null,
     tools.includes("caps") ? downloadCapsReleaseManifest({ version: capsVersion, ...downloads }) : null,
   ]);
   const installations = await Promise.all(
-    tools.map((bin) =>
-      bin === "caps"
-        ? installStandaloneCaps({ version: capsVersion, manifest: capsManifest, ...downloads })
-        : installTool({ bin, version, manifest, ...downloads }),
-    ),
+    tools.map((bin) => {
+      if (bin === "caps") {
+        return installStandaloneCaps({ version: capsVersion, manifest: capsManifest, ...downloads });
+      }
+      if (bin === "calcit_wasmtime") {
+        return installStandaloneWasmtime({ version: wasmtimeVersion, ...downloads });
+      }
+      return installTool({ bin, version, manifest, ...downloads });
+    }),
   );
   for (const installation of installations) {
-    core.addPath(installation.installDir);
+    if (installation.addToPath !== false) {
+      core.addPath(installation.installDir);
+    }
   }
   const calcit = installations.find((installation) => installation.bin === "calcit");
   if (calcit) {
@@ -83,19 +99,24 @@ async function setup() {
   core.setOutput("version", version);
   core.setOutput("version-source", source);
   core.setOutput("caps-version", capsVersion);
+  core.setOutput("wasmtime-version", wasmtimeVersion);
   core.setOutput("deps-file", depsContent == null ? "" : depsFile);
   core.setOutput("tools", outputTools.join(","));
   core.setOutput("cache-hit", String(cacheHit));
-  await core.summary
-    .addHeading("Calcit setup")
-    .addTable([
-      [{ data: "Version", header: true }, version],
-      [{ data: "Caps version", header: true }, capsVersion],
-      [{ data: "Source", header: true }, source],
-      [{ data: "Tools", header: true }, tools.join(", ")],
-      [{ data: "Cache hit", header: true }, String(cacheHit)],
-    ])
-    .write();
+
+  const summaryRows = [
+    [{ data: "Version", header: true }, version],
+    [{ data: "Caps version", header: true }, capsVersion],
+  ];
+  if (wantsWasmtime) {
+    summaryRows.push([{ data: "Wasmtime version", header: true }, wasmtimeVersion]);
+  }
+  summaryRows.push(
+    [{ data: "Source", header: true }, source],
+    [{ data: "Tools", header: true }, tools.join(", ")],
+    [{ data: "Cache hit", header: true }, String(cacheHit)],
+  );
+  await core.summary.addHeading("Calcit setup").addTable(summaryRows).write();
 }
 
 if (require.main === require.cache[eval('__filename')]) {
@@ -114,11 +135,39 @@ const path = __nccwpck_require__(1017);
 const { createHash } = __nccwpck_require__(6113);
 const { compareSemver, parseSemver, selectHighestMatchingRelease } = __nccwpck_require__(4107);
 
-function assertSupportedPlatform(platform = os.platform(), arch = os.arch()) {
-  if (platform !== "linux" || arch !== "x64") {
+function resolveWasmtimePlatformAsset(platform = os.platform(), arch = os.arch()) {
+  if (platform === "linux" && arch === "x64") {
+    return {
+      assetName: "libcalcit_wasmtime-linux-x86_64.so",
+      dylibName: "libcalcit_wasmtime.so",
+    };
+  }
+  if (platform === "linux" && arch === "arm64") {
+    return {
+      assetName: "libcalcit_wasmtime-linux-aarch64.so",
+      dylibName: "libcalcit_wasmtime.so",
+    };
+  }
+  if (platform === "darwin" && arch === "arm64") {
+    return {
+      assetName: "libcalcit_wasmtime-darwin-aarch64.dylib",
+      dylibName: "libcalcit_wasmtime.dylib",
+    };
+  }
+  throw new Error(
+    `E_SETUP_PLATFORM_UNSUPPORTED: calcit_wasmtime prebuilt host plugin supports linux/x64, linux/arm64, and darwin/arm64; received ${platform}/${arch}`,
+  );
+}
+
+function assertSupportedPlatform(platform = os.platform(), arch = os.arch(), tools = ["calcit"]) {
+  const needsLinuxX64Tool = tools.some((bin) => bin !== "calcit_wasmtime");
+  if (needsLinuxX64Tool && (platform !== "linux" || arch !== "x64")) {
     throw new Error(
       `E_SETUP_PLATFORM_UNSUPPORTED: setup-calcit currently publishes tools only for linux/x64; received ${platform}/${arch}`,
     );
+  }
+  if (tools.includes("calcit_wasmtime")) {
+    resolveWasmtimePlatformAsset(platform, arch);
   }
 }
 
@@ -128,6 +177,10 @@ function cacheName(bin) {
 
 function standaloneCapsCacheName() {
   return "calcit-caps-release";
+}
+
+function standaloneWasmtimeCacheName() {
+  return "calcit-wasmtime-release";
 }
 
 function downloadUrl(bin, version) {
@@ -144,6 +197,32 @@ function capsDownloadUrl(asset, version) {
 
 function capsManifestUrl(version) {
   return capsDownloadUrl("caps-release-manifest.json", version);
+}
+
+function wasmtimeDownloadUrl(asset, version) {
+  return `https://github.com/calcit-lang/calcit_wasmtime/releases/download/${version}/${asset}`;
+}
+
+function wasmtimeSha256Url(asset, version) {
+  return `${wasmtimeDownloadUrl(asset, version)}.sha256`;
+}
+
+function resolveHomeDir(homeDir, env = process.env) {
+  const explicit = typeof homeDir === "string" ? homeDir.trim() : "";
+  if (explicit) {
+    return explicit;
+  }
+  const fromEnv = (env.HOME || env.USERPROFILE || "").trim();
+  if (fromEnv) {
+    return fromEnv;
+  }
+  return os.homedir();
+}
+
+function wasmtimeTargetDylibPath({ homeDir, env = process.env, platform = os.platform(), arch = os.arch() } = {}) {
+  const { dylibName } = resolveWasmtimePlatformAsset(platform, arch);
+  const baseHome = resolveHomeDir(homeDir, env);
+  return path.join(baseHome, ".config", "calcit", "modules", "calcit_wasmtime", "dylibs", dylibName);
 }
 
 function isNotFoundError(error) {
@@ -200,6 +279,48 @@ async function downloadCapsReleaseManifest({ version, toolCache, apiToken, info 
     }
   }
   return manifest;
+}
+
+function parseWasmtimeSha256(rawContent, assetName, version) {
+  const trimmed = typeof rawContent === "string" ? rawContent.trim() : "";
+  const match = /^([a-f0-9]{64})(?:\s+\*?([^\r\n]+))?$/i.exec(trimmed);
+  if (!match) {
+    throw new Error(`E_SETUP_WASMTIME_CHECKSUM_INVALID: malformed sha256 file for ${assetName} (${version})`);
+  }
+  if (match[2]) {
+    const recordedName = path.posix.basename(match[2].trim().replace(/\\/g, "/"));
+    if (recordedName !== assetName) {
+      throw new Error(
+        `E_SETUP_WASMTIME_CHECKSUM_INVALID: sha256 file for ${assetName} (${version}) names '${recordedName}'`,
+      );
+    }
+  }
+  return match[1].toLowerCase();
+}
+
+async function downloadWasmtimeSha256({ assetName, version, toolCache, apiToken, info = () => {}, fileSystem = fs }) {
+  const shaAssetName = `${assetName}.sha256`;
+  const downloaded = await downloadReleaseAsset({
+    url: wasmtimeSha256Url(assetName, version),
+    repository: "calcit-lang/calcit_wasmtime",
+    assetName: shaAssetName,
+    version,
+    toolCache,
+    apiToken,
+    info,
+    fileSystem,
+  });
+  return parseWasmtimeSha256(fileSystem.readFileSync(downloaded, "utf8"), assetName, version);
+}
+
+function verifySha256Checksum({ downloaded, assetName, version, expectedSha256, fileSystem = fs }) {
+  const content = fileSystem.readFileSync(downloaded);
+  const actualHash = createHash("sha256").update(content).digest("hex");
+  if (actualHash !== expectedSha256) {
+    throw new Error(
+      `E_SETUP_CHECKSUM_MISMATCH: ${assetName} for ${version} did not match the published .sha256 checksum`,
+    );
+  }
 }
 
 function verifyAssetChecksum({ downloaded, assetName, manifest, fileSystem = fs }) {
@@ -332,6 +453,91 @@ async function installStandaloneCaps({
   return { bin, executable, installDir, cacheHit: false };
 }
 
+async function installStandaloneWasmtime({
+  version,
+  toolCache,
+  expectedSha256 = null,
+  apiToken,
+  info = () => {},
+  fileSystem = fs,
+  platform = os.platform(),
+  arch = os.arch(),
+  homeDir,
+  env = process.env,
+}) {
+  const { assetName, dylibName } = resolveWasmtimePlatformAsset(platform, arch);
+  const sha256 =
+    expectedSha256 ||
+    (await downloadWasmtimeSha256({
+      assetName,
+      version,
+      toolCache,
+      apiToken,
+      info,
+      fileSystem,
+    }));
+  const tool = standaloneWasmtimeCacheName();
+  const targetPath = wasmtimeTargetDylibPath({ homeDir, env, platform, arch });
+  const cachedDir = toolCache.find(tool, version);
+  let cachedAssetPath;
+  let installDir;
+  let cacheHit;
+
+  if (cachedDir) {
+    info(`Using cached calcit_wasmtime ${version} (${assetName}) from ${cachedDir}`);
+    installDir = cachedDir;
+    cachedAssetPath = path.join(cachedDir, assetName);
+    verifySha256Checksum({
+      downloaded: cachedAssetPath,
+      assetName,
+      version,
+      expectedSha256: sha256,
+      fileSystem,
+    });
+    cacheHit = true;
+  } else {
+    const url = wasmtimeDownloadUrl(assetName, version);
+    const downloaded = await downloadReleaseAsset({
+      url,
+      repository: "calcit-lang/calcit_wasmtime",
+      assetName,
+      version,
+      toolCache,
+      apiToken,
+      info,
+      fileSystem,
+    });
+    verifySha256Checksum({
+      downloaded,
+      assetName,
+      version,
+      expectedSha256: sha256,
+      fileSystem,
+    });
+    installDir = await toolCache.cacheFile(downloaded, assetName, tool, version);
+    cachedAssetPath = path.join(installDir, assetName);
+    info(`Downloaded and cached calcit_wasmtime ${version} from ${url}`);
+    cacheHit = false;
+  }
+
+  const targetDir = path.dirname(targetPath);
+  fileSystem.mkdirSync(targetDir, { recursive: true });
+  fileSystem.copyFileSync(cachedAssetPath, targetPath);
+  fileSystem.chmodSync(targetPath, 0o755);
+  info(`Installed ${dylibName} to ${targetPath}`);
+
+  return {
+    bin: "calcit_wasmtime",
+    assetName,
+    dylibName,
+    executable: targetPath,
+    targetPath,
+    installDir,
+    cacheHit,
+    addToPath: false,
+  };
+}
+
 function ensureCrCompatibilityLink(installation, fileSystem = fs) {
   const compatibilityPath = path.join(installation.installDir, "cr");
   if (fileSystem.existsSync(compatibilityPath)) {
@@ -418,13 +624,22 @@ module.exports = {
   downloadCapsReleaseManifest,
   downloadReleaseManifest,
   downloadUrl,
+  downloadWasmtimeSha256,
   ensureCrCompatibilityLink,
   installTool,
   installStandaloneCaps,
+  installStandaloneWasmtime,
   manifestUrl,
+  parseWasmtimeSha256,
   resolveCalcitReleaseVersion,
+  resolveWasmtimePlatformAsset,
   standaloneCapsCacheName,
+  standaloneWasmtimeCacheName,
   verifyAssetChecksum,
+  verifySha256Checksum,
+  wasmtimeDownloadUrl,
+  wasmtimeSha256Url,
+  wasmtimeTargetDylibPath,
 };
 
 
@@ -650,8 +865,9 @@ const path = __nccwpck_require__(1017);
 const { isExactSemver, isSemverRequirement, satisfiesRequirement } = __nccwpck_require__(4107);
 
 const CALCIT_VERSION = /:calcit-version\s+(?:"\|?([^"\r\n]*)"|\|?([^\s)\]\}]+))/g;
-const SUPPORTED_TOOLS = new Set(["calcit", "caps", "cr-wasm"]);
+const SUPPORTED_TOOLS = new Set(["calcit", "caps", "cr-wasm", "calcit_wasmtime"]);
 const DEFAULT_CAPS_VERSION = "0.3.0";
+const DEFAULT_WASMTIME_VERSION = "0.3.1";
 
 function isValidCalcitSpec(value) {
   return isExactSemver(value) || isSemverRequirement(value);
@@ -720,17 +936,37 @@ function resolveCapsVersion(inputVersion = "") {
   return version;
 }
 
+function resolveWasmtimeVersion(inputVersion = "") {
+  const version = inputVersion.trim() || DEFAULT_WASMTIME_VERSION;
+  if (!isExactSemver(version)) {
+    throw new Error(`E_SETUP_WASMTIME_VERSION_INVALID: wasmtime-version '${version}' is not a calcit_wasmtime release version`);
+  }
+  return version;
+}
+
+function normalizeToolName(requestedTool) {
+  if (requestedTool === "cr") {
+    return "calcit";
+  }
+  if (requestedTool === "wasmtime-bridge") {
+    return "calcit_wasmtime";
+  }
+  return requestedTool;
+}
+
 function resolveTools(toolsInput, crWasm) {
   const requested = requestedTools(toolsInput, crWasm);
 
   const unique = new Set();
   for (const requestedTool of requested) {
-    const tool = requestedTool === "cr" ? "calcit" : requestedTool;
+    const tool = normalizeToolName(requestedTool);
     if (!SUPPORTED_TOOLS.has(tool)) {
-      throw new Error(`E_SETUP_TOOL_UNKNOWN: '${requestedTool}' is not supported; use calcit, caps, or cr-wasm`);
+      throw new Error(`E_SETUP_TOOL_UNKNOWN: '${requestedTool}' is not supported; use calcit, caps, cr-wasm, or calcit_wasmtime`);
     }
     if (unique.has(tool)) {
-      throw new Error(`E_SETUP_TOOL_DUPLICATE: '${tool}' appears more than once (cr is an alias for calcit)`);
+      throw new Error(
+        `E_SETUP_TOOL_DUPLICATE: '${tool}' appears more than once (cr aliases calcit; wasmtime-bridge aliases calcit_wasmtime)`,
+      );
     }
     unique.add(tool);
   }
@@ -758,7 +994,17 @@ function requestedTools(toolsInput, crWasm) {
   return requested;
 }
 
-module.exports = { parseCalcitVersion, resolveCapsVersion, resolveDepsFile, resolveToolOutput, resolveTools, resolveVersion };
+module.exports = {
+  DEFAULT_CAPS_VERSION,
+  DEFAULT_WASMTIME_VERSION,
+  parseCalcitVersion,
+  resolveCapsVersion,
+  resolveDepsFile,
+  resolveToolOutput,
+  resolveTools,
+  resolveVersion,
+  resolveWasmtimeVersion,
+};
 
 
 /***/ }),
