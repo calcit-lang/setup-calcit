@@ -85,13 +85,13 @@ jobs:
 
       - name: Setup Node.js
         if: ${{ inputs.node-version != '' }}
-        uses: actions/setup-node@v6.5.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: ${{ inputs.node-version }}
 
       - name: Setup Calcit
         id: setup-calcit
-        uses: calcit-lang/setup-calcit@v1.6.1
+        uses: calcit-lang/setup-calcit@v1.7.0
         with:
           version: ${{ inputs.calcit-version }}
           deps-file: ${{ inputs.deps-file }}
